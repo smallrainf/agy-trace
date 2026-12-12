@@ -1,0 +1,20 @@
+{
+  "mcpServers": {
+    "trace": {
+      "command": "node",
+      "args": [
+        "--no-warnings",
+        "${PLUGIN_ROOT}/dist/mcp-server.mjs",
+        "--data-dir=${PLUGIN_DATA}"
+      ],
+      "tools": {
+        "open_trace_waterfall": {
+          "eager": true
+        },
+        "analyze_session_trace": {
+          "eager": true
+        }
+      }
+    }
+  }
+}

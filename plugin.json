@@ -1,0 +1,12 @@
+{
+  "name": "agy-trace",
+  "displayName": "Agy Trace",
+  "version": "0.1.0",
+  "description": "Token trajectory & tool-call waterfall analyzer for Antigravity 2.0 with conservative delta attribution, retained-context impact, subagent trees, anomaly detection, and redacted report export.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "打开 Trace 瀑布流复盘当前会话的 Token 消耗",
+    "分析最近一次长会话里哪几次工具调用吞掉了最多 Token",
+    "检查当前会话是否存在缓存雪崩或重复读取浪费"
+  ]
+}
