@@ -163,11 +163,19 @@ export const StepInspector: React.FC<Props> = ({
 
         {((tc?.anomalies.length || 0) > 0 || (ms?.anomalies.length || 0) > 0) && (
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            {(tc ? tc.anomalies : ms?.anomalies || []).map((a, i) => (
-              <div key={i} className="inspector-alert">
-                <b>{a.label}</b>: {a.detail}
-              </div>
-            ))}
+            {(tc ? tc.anomalies : ms?.anomalies || []).map((a, i) => {
+              const tone =
+                a.type === "COMPACTION_CLIFF"
+                  ? "purple"
+                  : a.cause === "server_routing_miss" || a.type === "DUPLICATE_READ"
+                    ? "warning"
+                    : "danger";
+              return (
+                <div key={i} className="inspector-alert" data-tone={tone}>
+                  <b>{a.label}</b>: {a.detail}
+                </div>
+              );
+            })}
           </div>
         )}
 

@@ -1200,6 +1200,16 @@ html[data-theme="dark"] .chart-tooltip {
   line-height: 1.45;
 }
 
+.inspector-alert[data-tone="warning"] {
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
+  border-color: color-mix(in srgb, var(--warning) 32%, transparent);
+}
+
+.inspector-alert[data-tone="purple"] {
+  background: color-mix(in srgb, var(--purple) 10%, transparent);
+  border-color: color-mix(in srgb, var(--purple) 28%, transparent);
+}
+
 .code-box {
   margin: 0;
   background: color-mix(in srgb, var(--secondary) 45%, var(--background));

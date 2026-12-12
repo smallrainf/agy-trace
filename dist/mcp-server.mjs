@@ -1281,6 +1281,106 @@ function lineRangeOverlapRatio(aStart, aEnd, bStart, bEnd) {
   return overlap / minLen;
 }
 
+function formatGapShort(gapMs) {
+  if (gapMs === null || !Number.isFinite(gapMs)) return "";
+  const sec = Math.max(0, gapMs / 1000);
+  if (sec < 60) return `${sec.toFixed(1)}s`;
+  return `${Math.round(sec)}s`;
+}
+
+function classifyCacheMissCause({
+  prev,
+  cur,
+  next,
+  nextIsCompaction,
+  gapMs,
+  curTurnMediaCount,
+}) {
+  const prevHitPct = Math.round(prev.cacheHitRatio * 100);
+  const curHitPct = Math.round(cur.cacheHitRatio * 100);
+  const uncachedFmt = cur.inputTokens.toLocaleString();
+  const gapText = formatGapShort(gapMs);
+  const gapClause = gapText ? `（间隔 ${gapText}）` : "";
+
+  const planTool = prev.toolCalls.find(
+    (tc) => tc.toolName === "enter_plan_mode" || tc.toolName === "exit_plan_mode",
+  );
+  const prevToolMediaCount = prev.toolCalls.reduce((s, tc) => s + (tc.mediaCount || 0), 0);
+  const isNewTurn = cur.turnNumber !== prev.turnNumber;
+
+  // 1. Model switch (e.g. manual model change or Plan Mode switching model)
+  if (prev.model && cur.model && prev.model !== cur.model) {
+    const planNote = planTool ? `（伴随 ${planTool.toolName}）` : "";
+    return {
+      cause: "model_switch",
+      causeLabel: "切换模型",
+      severity: "high",
+      label: `切换模型 (+${uncachedFmt} uncached)`,
+      detail: `模型由 ${prev.model} 切换为 ${cur.model}${planNote}，触发缓存前缀重建；命中从 ${prevHitPct}% 降至 ${curHitPct}%，新增未命中输入 ${uncachedFmt} tokens`,
+    };
+  }
+
+  // 2. Plan mode switch without changing model
+  if (planTool) {
+    return {
+      cause: "plan_mode_switch",
+      causeLabel: "模式切换",
+      severity: "high",
+      label: `模式切换 (+${uncachedFmt} uncached)`,
+      detail: `前一步触发 ${planTool.toolName} 导致系统提示或工具声明变化，缓存命中从 ${prevHitPct}% 骤降至 ${curHitPct}%，新增未命中输入 ${uncachedFmt} tokens`,
+    };
+  }
+
+  // 3. Image / media injection (via tool output or new turn user upload)
+  if (prevToolMediaCount > 0 || (isNewTurn && curTurnMediaCount > 0)) {
+    const mediaSrc =
+      prevToolMediaCount > 0
+        ? `前一步工具加载了 ${prevToolMediaCount} 项媒体/图片`
+        : `本轮用户输入附带了 ${curTurnMediaCount} 张图片`;
+    return {
+      cause: "media_injection",
+      causeLabel: "图片触发",
+      severity: "high",
+      label: `图片掉缓存 (+${uncachedFmt} uncached)`,
+      detail: `${mediaSrc}${gapClause}，触发多模态前缀变化或缓存失效；命中从 ${prevHitPct}% 骤降至 ${curHitPct}%，新增未命中输入 ${uncachedFmt} tokens`,
+    };
+  }
+
+  // 4. Suspected server-side implicit cache routing / replica miss:
+  //    Same model, no mode switch, no media, short gap, literally 0 cache hit (not even static system prompt),
+  //    and next step recovers high cache hit (or tail step within same turn & <=30s gap).
+  const nextRecovered =
+    Boolean(next) &&
+    !nextIsCompaction &&
+    next.cacheHitRatio >= 0.6 &&
+    next.cacheReadTokens >= Math.min(cur.contextTokens * 0.5, 10000);
+  const shortEnoughForRouting =
+    gapMs === null || (nextRecovered ? gapMs <= 60000 : gapMs <= 30000 && !isNewTurn);
+
+  if (cur.cacheReadTokens === 0 && shortEnoughForRouting && (nextRecovered || !next)) {
+    const recoverNote = nextRecovered
+      ? `，下一步即恢复至 ${Math.round(next.cacheHitRatio * 100)}%`
+      : "";
+    return {
+      cause: "server_routing_miss",
+      causeLabel: "路由未命中",
+      severity: "medium",
+      label: `路由未命中 (+${uncachedFmt} uncached)`,
+      detail: `同模型短间隔${gapClause}且无图片/模式变更，连静态前缀也归零（${prevHitPct}% → 0%）${recoverNote}；高度疑似服务端隐式缓存路由漂移/冷副本未命中（非客户端操作所致），新增未命中输入 ${uncachedFmt} tokens`,
+    };
+  }
+
+  // 5. Fallback: prefix mutation or cache expiration
+  const ttlHint = gapMs !== null && gapMs > 60000 ? `（间隔 ${gapText}，可能涉及缓存过期或前缀变化）` : gapClause;
+  return {
+    cause: "prefix_mutation",
+    causeLabel: "前缀变更",
+    severity: "high",
+    label: `缓存雪崩 (+${uncachedFmt} uncached)`,
+    detail: `短间隔内缓存命中从 ${prevHitPct}% 骤降至 ${curHitPct}%${ttlHint}，新增未命中输入 ${uncachedFmt} tokens`,
+  };
+}
+
 /**
  * Runs conservative delta attribution, retained/amplified context calculation,
  * 4 anomaly detectors, culprit rankings, and recursive subagent linking.
@@ -1300,6 +1400,7 @@ function analyzeConversationTrace(conversationId, options = {}) {
   const th = settings.thresholds;
   const modelSteps = raw.modelSteps;
   const dbCheckpointIndices = new Set(raw.checkpointSteps.map((c) => c.stepIndex));
+  const turnMediaByNumber = new Map(raw.turns.map((t) => [t.turnNumber, t.mediaCount || 0]));
 
   const timeline = [];
   const anomalies = [];
@@ -1339,6 +1440,16 @@ function analyzeConversationTrace(conversationId, options = {}) {
       }
     }
 
+    const next = k + 1 < modelSteps.length ? modelSteps[k + 1] : null;
+    const nextHasDbCp =
+      next !== null &&
+      [...dbCheckpointIndices].some((cpIdx) => cpIdx > cur.stepIndex && cpIdx < next.stepIndex);
+    const nextIsCompaction =
+      next !== null &&
+      (nextHasDbCp ||
+        (cur.contextTokens > 0 &&
+          (cur.contextTokens - next.contextTokens) / cur.contextTokens >= th.compactionDropRatio));
+
     // Step 2: Detect Cache Miss Spike (short gap, high prior cache, sudden uncached spike; exclude cold start & post-compaction)
     if (prev && !isCompaction) {
       const gapMs =
@@ -1355,14 +1466,24 @@ function analyzeConversationTrace(conversationId, options = {}) {
         cur.inputTokens >= th.cacheMissMinNewInput;
 
       if (withinGap && prevHighCache && cacheDropped) {
+        const classified = classifyCacheMissCause({
+          prev,
+          cur,
+          next,
+          nextIsCompaction,
+          gapMs,
+          curTurnMediaCount: turnMediaByNumber.get(cur.turnNumber) || 0,
+        });
         const anomaly = {
           type: "CACHE_MISS_SPIKE",
-          severity: "high",
+          cause: classified.cause,
+          causeLabel: classified.causeLabel,
+          severity: classified.severity,
           stepIndex: cur.stepIndex,
           turnNumber: cur.turnNumber,
-          label: `缓存雪崩 (+${cur.inputTokens.toLocaleString()} uncached)`,
+          label: classified.label,
           tokens: cur.inputTokens,
-          detail: `短间隔内缓存命中从 ${Math.round(prev.cacheHitRatio * 100)}% 骤降至 ${Math.round(cur.cacheHitRatio * 100)}%，新增未命中输入 ${cur.inputTokens.toLocaleString()} tokens`,
+          detail: classified.detail,
         };
         cur.anomalies.push(anomaly);
         anomalies.push(anomaly);
@@ -1370,15 +1491,8 @@ function analyzeConversationTrace(conversationId, options = {}) {
     }
 
     // Step 3: Attribute delta from model step k -> k+1 to step k's tool calls
-    const next = k + 1 < modelSteps.length ? modelSteps[k + 1] : null;
     if (next) {
-      const nextHasDbCp = [...dbCheckpointIndices].some(
-        (cpIdx) => cpIdx > cur.stepIndex && cpIdx < next.stepIndex,
-      );
       const rawDelta = next.contextTokens - cur.contextTokens;
-      const nextIsCompaction =
-        nextHasDbCp ||
-        (cur.contextTokens > 0 && (cur.contextTokens - next.contextTokens) / cur.contextTokens >= th.compactionDropRatio);
 
       if (!nextIsCompaction && rawDelta > 0) {
         cur.contextDelta = rawDelta;
@@ -1861,7 +1975,8 @@ function generateMarkdownReport(trace, options = {}) {
   if (trace.anomalies.length > 0) {
     lines.push("", "## 3. 异常诊断明细", "");
     for (const a of trace.anomalies.slice(0, 25)) {
-      lines.push(`- **[${a.type}] Step #${a.stepIndex} (Turn ${a.turnNumber})**: ${clean(a.detail)}`);
+      const tag = a.causeLabel ? `${a.type} · ${a.causeLabel}` : a.type;
+      lines.push(`- **[${tag}] Step #${a.stepIndex} (Turn ${a.turnNumber})**: ${clean(a.detail)}`);
     }
   }
 

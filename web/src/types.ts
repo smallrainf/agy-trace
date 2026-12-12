@@ -17,8 +17,17 @@ export interface SessionListItem {
   totalTokens: number;
 }
 
+export type CacheMissCause =
+  | "model_switch"
+  | "plan_mode_switch"
+  | "media_injection"
+  | "server_routing_miss"
+  | "prefix_mutation";
+
 export interface AnomalyItem {
   type: "CONTEXT_BOMB" | "CACHE_MISS_SPIKE" | "DUPLICATE_READ" | "COMPACTION_CLIFF";
+  cause?: CacheMissCause;
+  causeLabel?: string;
   severity: "critical" | "high" | "medium" | "low" | "info";
   stepIndex: number;
   turnNumber: number;

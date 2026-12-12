@@ -397,3 +397,191 @@ test("TraceMcpServer handles MCP initialize, tools/list, resources, and app-only
     fs.rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test("classifies CACHE_MISS_SPIKE into server_routing_miss, model_switch, plan_mode_switch, media_injection, and prefix_mutation", () => {
+  clearParserCaches();
+  clearDbCache();
+  const root = makeTempRoot();
+  try {
+    writeConversation(root, "conv-cache-causes", [
+      {
+        step_index: 0,
+        type: "USER_INPUT",
+        created_at: "2026-12-12T12:00:00Z",
+        content: "<USER_REQUEST>\nCheck cache causes\n</USER_REQUEST>",
+      },
+      // Step 1: Warmup
+      {
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-12-12T12:00:01Z",
+        model: "gemini-4-neon-high",
+        input_tokens: 28000,
+        cache_read_tokens: 0,
+        output_tokens: 200,
+        tool_calls: [{ name: "read_file", args: { Path: "C:/repo/a.css" } }],
+      },
+      { step_index: 2, type: "GENERIC", created_at: "2026-12-12T12:00:02Z", content: "css content" },
+      // Step 3: High cache hit (78%)
+      {
+        step_index: 3,
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-12-12T12:00:08Z",
+        model: "gemini-4-neon-high",
+        input_tokens: 8000,
+        cache_read_tokens: 28000,
+        output_tokens: 200,
+        tool_calls: [{ name: "read_file", args: { Path: "C:/repo/b.css" } }],
+      },
+      { step_index: 4, type: "GENERIC", created_at: "2026-12-12T12:00:09Z", content: "more css" },
+      // Step 5: Same model, 8s gap, no media, cache=0, next step recovers -> server_routing_miss
+      {
+        step_index: 5,
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-12-12T12:00:16Z",
+        model: "gemini-4-neon-high",
+        input_tokens: 55000,
+        cache_read_tokens: 0,
+        output_tokens: 200,
+        tool_calls: [{ name: "read_file", args: { Path: "C:/repo/c.css" } }],
+      },
+      { step_index: 6, type: "GENERIC", created_at: "2026-12-12T12:00:17Z", content: "c css" },
+      // Step 7: Recovers to 82%, then calls enter_plan_mode (same model next)
+      {
+        step_index: 7,
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-12-12T12:00:24Z",
+        model: "gemini-4-neon-high",
+        input_tokens: 12000,
+        cache_read_tokens: 55000,
+        output_tokens: 200,
+        tool_calls: [{ name: "enter_plan_mode", args: {} }],
+      },
+      { step_index: 8, type: "GENERIC", created_at: "2026-12-12T12:00:25Z", content: "OK" },
+      // Step 9: Same model, cache drops to 0 right after enter_plan_mode -> plan_mode_switch
+      {
+        step_index: 9,
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-12-12T12:00:32Z",
+        model: "gemini-4-neon-high",
+        input_tokens: 68000,
+        cache_read_tokens: 0,
+        output_tokens: 200,
+        tool_calls: [{ name: "exit_plan_mode", args: {} }],
+      },
+      { step_index: 10, type: "GENERIC", created_at: "2026-12-12T12:00:33Z", content: "OK" },
+      // Step 11: Recovers high cache, then switches model on next step
+      {
+        step_index: 11,
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-12-12T12:00:40Z",
+        model: "gemini-4-neon-high",
+        input_tokens: 2000,
+        cache_read_tokens: 68000,
+        output_tokens: 200,
+        tool_calls: [{ name: "exit_plan_mode", args: {} }],
+      },
+      { step_index: 12, type: "GENERIC", created_at: "2026-12-12T12:00:41Z", content: "OK" },
+      // Step 13: Model switched -> model_switch
+      {
+        step_index: 13,
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-12-12T12:00:50Z",
+        model: "gemini-4-hydrogen-medium",
+        input_tokens: 72000,
+        cache_read_tokens: 0,
+        output_tokens: 200,
+        tool_calls: [{ name: "read_file", args: { Path: "C:/repo/ui.png" } }],
+      },
+      {
+        step_index: 14,
+        type: "GENERIC",
+        created_at: "2026-12-12T12:00:51Z",
+        content: "image read",
+        media: [{ mime_type: "image/png", uri: "C:/repo/ui.png" }],
+      },
+      // Step 15: Recovers on new model, then loads image on step 16
+      {
+        step_index: 15,
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-12-12T12:00:58Z",
+        model: "gemini-4-hydrogen-medium",
+        input_tokens: 4000,
+        cache_read_tokens: 72000,
+        output_tokens: 200,
+        tool_calls: [{ name: "read_file", args: { Path: "C:/repo/shot2.png" } }],
+      },
+      {
+        step_index: 16,
+        type: "GENERIC",
+        created_at: "2026-12-12T12:00:59Z",
+        content: "image 2 read",
+        media: [{ mime_type: "image/png", uri: "C:/repo/shot2.png" }],
+      },
+      // Step 17: Cache drops right after image tool -> media_injection
+      {
+        step_index: 17,
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-12-12T12:01:08Z",
+        model: "gemini-4-hydrogen-medium",
+        input_tokens: 80000,
+        cache_read_tokens: 0,
+        output_tokens: 200,
+        tool_calls: [{ name: "read_file", args: { Path: "C:/repo/d.ts" } }],
+      },
+      { step_index: 18, type: "GENERIC", created_at: "2026-12-12T12:01:09Z", content: "d.ts" },
+      // Step 19: Recovers high cache
+      {
+        step_index: 19,
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-12-12T12:01:15Z",
+        model: "gemini-4-hydrogen-medium",
+        input_tokens: 3000,
+        cache_read_tokens: 80000,
+        output_tokens: 200,
+        tool_calls: [{ name: "read_file", args: { Path: "C:/repo/e.ts" } }],
+      },
+      { step_index: 20, type: "GENERIC", created_at: "2026-12-12T12:01:16Z", content: "e.ts" },
+      // Step 21: Partial cache hit (22k static prefix hit, middle mutated) -> prefix_mutation
+      {
+        step_index: 21,
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-12-12T12:01:25Z",
+        model: "gemini-4-hydrogen-medium",
+        input_tokens: 62000,
+        cache_read_tokens: 22000,
+        output_tokens: 200,
+        content: "done",
+      },
+    ]);
+
+    const trace = analyzeConversationTrace("conv-cache-causes", { roots: [root] });
+    assert.ok(trace);
+    const cacheMisses = trace.anomalies.filter((a) => a.type === "CACHE_MISS_SPIKE");
+    assert.equal(cacheMisses.length, 5);
+
+    const byStep = new Map(cacheMisses.map((a) => [a.stepIndex, a]));
+    assert.equal(byStep.get(5).cause, "server_routing_miss");
+    assert.equal(byStep.get(5).severity, "medium");
+    assert.equal(byStep.get(5).causeLabel, "路由未命中");
+
+    assert.equal(byStep.get(9).cause, "plan_mode_switch");
+    assert.equal(byStep.get(9).causeLabel, "模式切换");
+
+    assert.equal(byStep.get(13).cause, "model_switch");
+    assert.equal(byStep.get(13).causeLabel, "切换模型");
+
+    assert.equal(byStep.get(17).cause, "media_injection");
+    assert.equal(byStep.get(17).causeLabel, "图片触发");
+
+    assert.equal(byStep.get(21).cause, "prefix_mutation");
+    assert.equal(byStep.get(21).causeLabel, "前缀变更");
+
+    const md = generateMarkdownReport(trace);
+    assert.ok(md.includes("[CACHE_MISS_SPIKE · 路由未命中]"));
+    assert.ok(md.includes("[CACHE_MISS_SPIKE · 切换模型]"));
+    assert.ok(md.includes("[CACHE_MISS_SPIKE · 图片触发]"));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

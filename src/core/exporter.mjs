@@ -113,7 +113,8 @@ export function generateMarkdownReport(trace, options = {}) {
   if (trace.anomalies.length > 0) {
     lines.push("", "## 3. 异常诊断明细", "");
     for (const a of trace.anomalies.slice(0, 25)) {
-      lines.push(`- **[${a.type}] Step #${a.stepIndex} (Turn ${a.turnNumber})**: ${clean(a.detail)}`);
+      const tag = a.causeLabel ? `${a.type} · ${a.causeLabel}` : a.type;
+      lines.push(`- **[${tag}] Step #${a.stepIndex} (Turn ${a.turnNumber})**: ${clean(a.detail)}`);
     }
   }
 

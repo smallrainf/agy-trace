@@ -146,9 +146,16 @@ export const TraceWaterfall: React.FC<Props> = ({
               <span
                 key={idx}
                 className="pt-tag"
-                data-tone={a.type === "CACHE_MISS_SPIKE" ? "danger" : "purple"}
+                title={a.detail}
+                data-tone={
+                  a.type === "CACHE_MISS_SPIKE"
+                    ? a.cause === "server_routing_miss"
+                      ? "warning"
+                      : "danger"
+                    : "purple"
+                }
               >
-                {a.type === "CACHE_MISS_SPIKE" ? "掉缓存" : "压缩"}
+                {a.type === "CACHE_MISS_SPIKE" ? a.causeLabel || "掉缓存" : "压缩"}
               </span>
             ))}
           </div>

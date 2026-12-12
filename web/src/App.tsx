@@ -806,11 +806,15 @@ export default function App() {
                                     <span
                                       className="pt-tag"
                                       data-tone={
-                                        a.type === "CONTEXT_BOMB" || a.type === "CACHE_MISS_SPIKE"
+                                        a.type === "CONTEXT_BOMB"
                                           ? "danger"
-                                          : a.type === "DUPLICATE_READ"
-                                            ? "warning"
-                                            : "purple"
+                                          : a.type === "CACHE_MISS_SPIKE"
+                                            ? a.cause === "server_routing_miss"
+                                              ? "warning"
+                                              : "danger"
+                                            : a.type === "DUPLICATE_READ"
+                                              ? "warning"
+                                              : "purple"
                                       }
                                     >
                                       {a.label || a.type}
