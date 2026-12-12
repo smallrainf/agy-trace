@@ -11,6 +11,12 @@ Antigravity 2.0 原生 **Token 轨迹与工具调用瀑布流分析插件**（MC
 - **子智能体 / Swarm 递归关联**：自动挂载子会话调用树，严格分离「主会话上下文」与「含子智能体总消耗」。
 - **隐私脱敏导出**：一键脱敏本机路径、API Key、Bearer Token 与私钥块，支持导出 Markdown 复盘报告或一键发送给当前对话 Agent 进行工作流优化。
 
+## 界面预览
+
+### 调用瀑布流 & 上下文水位趋势
+
+![Agy Trace 调用瀑布流](assets/screenshot-waterfall.png)
+
 ## 开发与安装
 
 ```bash
